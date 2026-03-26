@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>中三歷史挑戰賽 - 射氣球版</title>
+    <style>
+        :root {
+            --primary: #2c3e50;
+            --accent: #e74c3c;
+            --bg: #f0f4f8;
+        }
+
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            font-family: "PingFang TC", "Microsoft JhengHei", sans-serif; 
+            background: #87CEEB;
+            user-select: none;
+        }
+
+        /* 頂部資訊欄 */
+        #hud {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            display: flex;
+            justify-content: space-around;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(5px);
+            padding: 10px 25px;
+            border-radius: 50px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            font-size: 22px;
+            font-weight: bold;
+            color: var(--primary);
+            border: 2px solid white;
+        }
+
+        #reload-status.reloading { color: var(--accent); animation: blink 0.5s infinite; }
+        @keyframes blink { 50% { opacity: 0.5; } }
+
+        /* 遊戲畫布 */
+        canvas { display: block; cursor: crosshair; }
+
+        /* 題目彈窗樣式 */
+        #quiz-container {
+            display: none;
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 90%;
+            max-width: 550px;
+            background: white;
+            padding: 40px;
+            border-radius: 30px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            z-index: 100;
+            text-align: center;
+        }
+
+        #question-text {
+            font-size: 24px;
+            color: var(--primary);
+            margin-bottom: 30px;
+            line-height: 1.4;
+        }
+
+        .option {
+            background: #f8f9fa;
+            border: 2px solid #e9ecef;
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 15px;
+            cursor: pointer;
+            font-size: 18px;
+            transition: all 0.2s;
+        }
+
+        .option:hover {
+            background: #e3f2fd;
+            border-color: #2196f3;
+            transform: translateY(-2px);
+        }
+
+        /* 遊戲結束螢幕 */
+        #game-over {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(44, 62, 80, 0.9);
+            color: white;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 200;
+        }
+
+        button.restart-btn {
+            padding: 15px 40px;
+            font-size: 20px;
+            background: #27ae60;
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="hud">
+    <div class="glass-panel">得分: <span id="score">0</span></div>
+    <div class="glass-panel" id="reload-status">裝填完畢</div>
+    <div class="glass-panel" id="timer">時間: 60s</div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="quiz-container">
+    <div id="question-text">題目載入中...</div>
+    <div id="options-list"></div>
+</div>
+
+<div id="game-over">
+    <h1>挑戰結束！</h1>
+    <p style="font-size: 30px;">你的總得分是: <span id="final-score">0</span></p>
+    <button class="restart-btn" onclick="location.reload()">重新挑戰</button>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreDisplay = document.getElementById('score');
+    const timerDisplay = document.getElementById('timer');
+    const reloadStatus = document.getElementById('reload-status');
+    const quizContainer = document.getElementById('quiz-container');
+
+    let score = 0;
+    let timeLeft = 60;
+    let canShoot = true;
+    let balloons = [];
+    let isPaused = false;
+    let gameFinished = false;
+
+    // 完整的考卷題目庫
+    const quizBank = [
+        { q: "抗日戰爭期間，共產黨在日軍佔領區建立的根據地稱為？", a: ["解放區", "共產區", "抗戰成功區", "反日區"], c: 0 },
+        { q: "1945年8月，在哪國調停下，國共展開和談？", a: ["英國", "法國", "美國", "蘇聯"], c: 2 },
+        { q: "國共簽訂《雙十協定》後，還簽訂了甚麼協定？", a: ["南京協定", "一月協定", "四六協定", "停戰協定"], c: 3 },
+        { q: "下列哪一首是中華人民共和國的國歌？", a: ["東方紅", "我的祖國", "國民革命歌", "義勇軍進行曲"], c: 3 },
+        { q: "中華人民共和國首任政務院總理兼外交部長是？", a: ["劉少奇", "周恩來", "朱德", "鄧小平"], c: 1 },
+        { q: "1950年土地改革，主要把土地重新分配給？", a: ["無地或少地農民", "解放軍", "工人", "下級幹部"], c: 0 },
+        { q: "下列哪一項不是「三大社會主義改造」內容？", a: ["成立農村人民公社", "成立手工業合作社", "公私合營", "轉為國有企業"], c: 0 },
+        { q: "「第一個五年計劃」是參照哪個國家的模式？", a: ["美國", "蘇聯", "日本", "英國"], c: 1 },
+        { q: "下列哪些項目屬「三面紅旗」？", a: ["大躍進、現代化", "人民公社、現代化", "大躍進、人民公社、總路線", "總路線、現代化"], c: 2 },
+        { q: "「三面紅旗」失敗後，誰取代毛澤東出任國家主席？", a: ["劉少奇", "鄧小平", "周恩來", "林彪"], c: 0 }
+    ];
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    class Balloon {
+        constructor() {
+            this.x = Math.random() * (canvas.width - 80) + 40;
+            this.y = canvas.height + 100;
+            this.radius = 40 + Math.random() * 20;
+            this.speed = 2 + Math.random() * 3;
+            this.hue = Math.random() * 360;
+        }
+        draw() {
+            ctx.save();
+            ctx.beginPath();
+            ctx.fillStyle = `hsla(${this.hue}, 70%, 60%, 0.9)`;
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fill();
+            // 氣球線
+            ctx.beginPath();
+            ctx.moveTo(this.x, this.y + this.radius);
+            ctx.lineTo(this.x, this.y + this.radius + 40);
+            ctx.strokeStyle = "rgba(0,0,0,0.2)";
+            ctx.stroke();
+            ctx.restore();
+        }
+        update() {
+            if (!isPaused) this.y -= this.speed;
+        }
+    }
+
+    // 核心循環
+    function gameLoop() {
+        if (!gameFinished) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            balloons.forEach((b, i) => {
+                b.draw();
+                b.update();
+                if (b.y < -100) balloons.splice(i, 1);
+            });
+
+            if (Math.random() < 0.03 && balloons.length < 10) {
+                balloons.push(new Balloon());
+            }
+            requestAnimationFrame(gameLoop);
+        }
+    }
+
+    // 倒計時
+    const countdown = setInterval(() => {
+        if (!isPaused && !gameFinished) {
+            timeLeft--;
+            timerDisplay.innerText = `時間: ${timeLeft}s`;
+            if (timeLeft <= 0) endGame();
+        }
+    }, 1000);
+
+    // 射擊監聽
+    canvas.addEventListener('mousedown', (e) => {
+        if (!canShoot || isPaused || gameFinished) return;
+
+        // 1秒冷卻
+        canShoot = false;
+        reloadStatus.innerText = "裝填中...";
+        reloadStatus.classList.add('reloading');
+        
+        setTimeout(() => {
+            canShoot = true;
+            reloadStatus.innerText = "裝填完畢";
+            reloadStatus.classList.remove('reloading');
+        }, 1000);
+
+        // 碰撞檢測
+        for (let i = balloons.length - 1; i >= 0; i--) {
+            let b = balloons[i];
+            let dist = Math.hypot(e.clientX - b.x, e.clientY - b.y);
+            if (dist < b.radius) {
+                balloons.splice(i, 1);
+                triggerQuiz();
+                break;
+            }
+        }
+    });
+
+    function triggerQuiz() {
+        isPaused = true;
+        const qData = quizBank[Math.floor(Math.random() * quizBank.length)];
+        document.getElementById('question-text').innerText = qData.q;
+        const optionsList = document.getElementById('options-list');
+        optionsList.innerHTML = '';
+
+        qData.a.forEach((opt, idx) => {
+            const div = document.createElement('div');
+            div.className = 'option';
+            div.innerText = opt;
+            div.onclick = () => {
+                if (idx === qData.c) {
+                    score++;
+                    scoreDisplay.innerText = score;
+                    alert("正確！");
+                } else {
+                    alert("錯了，加油！");
+                }
+                quizContainer.style.display = 'none';
+                isPaused = false;
+            };
+            optionsList.appendChild(div);
+        });
+        quizContainer.style.display = 'block';
+    }
+
+    function endGame() {
+        gameFinished = true;
+        clearInterval(countdown);
+        document.getElementById('game-over').style.display = 'flex';
+        document.getElementById('final-score').innerText = score;
+    }
+
+    gameLoop();
+</script>
+
+</body>
+</html>
